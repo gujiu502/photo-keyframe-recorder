@@ -24,6 +24,7 @@ class KeyframeViewModel @Inject constructor(
     private val audioFiles: RecorderFileProvider,
     private val exporter: LectureExporter,
     private val videoExporter: LectureVideoExporter,
+    val liveSpeech: com.eva.transcription.LiveSpeechController,
 ) : ViewModel() {
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val busy = MutableStateFlow(false)

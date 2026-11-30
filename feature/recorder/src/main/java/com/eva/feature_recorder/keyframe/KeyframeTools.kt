@@ -21,7 +21,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
@@ -45,8 +44,6 @@ internal fun KeyframeTools(
     state: RecorderState,
     timer: () -> String,
     onAction: (com.eva.recorder.domain.models.RecorderAction) -> Unit,
-    pendingVideo: String?,
-    onPickerRequested: () -> Unit,
     vm: KeyframeViewModel,
 ) {
     val context = LocalContext.current
@@ -54,6 +51,7 @@ internal fun KeyframeTools(
     val unfinished by vm.unfinished.collectAsStateWithLifecycle()
     val active by vm.sessions.activeId.collectAsStateWithLifecycle()
     val namingRequested by vm.sessions.namingRequested.collectAsStateWithLifecycle()
+    LaunchedEffect(active) { vm.liveSpeech.attachMediaRecorder(active) }
     LaunchedEffect(namingRequested, state) {
         if (namingRequested && state == RecorderState.RECORDING) onAction(com.eva.recorder.domain.models.RecorderAction.PauseRecorderAction)
     }
@@ -64,21 +62,6 @@ internal fun KeyframeTools(
     )
     val busy by vm.busy.collectAsStateWithLifecycle()
     val exporting by vm.exporting.collectAsStateWithLifecycle()
-    var videoSessionId by rememberSaveable { mutableStateOf<String?>(null) }
-    val saveMp4 = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
-        val id = videoSessionId
-        videoSessionId = null
-        if (uri != null && id != null) vm.saveVideo(id, uri)
-    }
-    LaunchedEffect(pendingVideo) {
-        val id = pendingVideo ?: return@LaunchedEffect
-        val session = vm.awaitSavedSession(id)
-        onPickerRequested()
-        if (session != null) {
-            videoSessionId = id
-            saveMp4.launch(lectureVideoFileName(session.fileName ?: "錄音"))
-        }
-    }
     var showCamera by remember { mutableStateOf(false) }
     var discardId by remember { mutableStateOf<String?>(null) }
     var recoveryExportId by remember { mutableStateOf<String?>(null) }
@@ -108,6 +91,7 @@ internal fun KeyframeTools(
             }
         }
         if (state in listOf(RecorderState.RECORDING, RecorderState.PAUSED)) {
+            LiveSpeechPanel(vm.liveSpeech.bridge)
                 OutlinedButton(onClick = {
                     if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
                         showCamera = true else permission.launch(Manifest.permission.CAMERA)

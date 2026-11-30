@@ -59,9 +59,11 @@ class LectureExporter @Inject constructor(@ApplicationContext private val contex
         }
     }
     suspend fun export(destination: Uri, audio: Uri?, recordingId: Long?, sessionId: String? = null, title: String = "講義") = withContext(Dispatchers.IO) {
-        val data = contents(recordingId, sessionId, title)
-        val stream = requireNotNull(context.contentResolver.openOutputStream(destination, "wt"))
+        exportStream(requireNotNull(context.contentResolver.openOutputStream(destination, "wt")), audio, recordingId, sessionId, title)
+    }
+    suspend fun exportStream(stream: java.io.OutputStream, audio: Uri?, recordingId: Long?, sessionId: String?, title: String) = withContext(Dispatchers.IO) {
         ZipOutputStream(stream).use { zip ->
+            val data = contents(recordingId, sessionId, title)
             fun entry(name: String, bytes: ByteArray) { zip.putNextEntry(ZipEntry(name)); zip.write(bytes); zip.closeEntry() }
             entry("manifest.json", data.manifest.toString(2).toByteArray())
             entry("timeline.json", data.timeline.toString(2).toByteArray())

@@ -31,7 +31,7 @@ class SessionStore @Inject constructor(@ApplicationContext private val context: 
 
     suspend fun start(requireAccount: Boolean = true): String = database.withTransaction {
         check(!AccountSettings(context).prefs.getBoolean("install_committed", false)) { "正在安裝更新，請稍後開始錄音" }
-        if (requireAccount) check(AccountSettings(context).recordingAllowed) { "請先完成 Google 帳號與 Drive 設定，或完成必要更新" }
+        if (requireAccount) check(AccountSettings(context).recordingAllowed) { "請先同意本機使用條款，並等待目前的更新安裝完成" }
         check(activeId.value == null) { "已有錄音正在進行" }
         check(!transcribing.value) { "請先停止本地語音識別，再開始錄音" }
         val id = UUID.randomUUID().toString()

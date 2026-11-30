@@ -226,7 +226,7 @@ internal class VoiceRecorderImpl(
 	}
 
 	override suspend fun startRecording() {
-		check(com.eva.database.AccountSettings(context).recordingAllowed) { "請先完成 Google 帳號與 Drive 設定，或完成必要更新" }
+		check(com.eva.database.AccountSettings(context).recordingAllowed) { "請先同意本機使用條款，並等待目前的更新安裝完成" }
 		_lock.tryWithLock(this) {
 			// current uri is already set cannot set it again
 			if (_recordingFile != null) {

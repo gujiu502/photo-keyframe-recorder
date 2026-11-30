@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.room.withTransaction
 import com.eva.database.AccountSettings
 import com.eva.database.RecorderDataBase
+import com.eva.cloud.GitHubCredentials
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -32,7 +33,7 @@ fun DistributionUpdater(activity: ComponentActivity, db: RecorderDataBase) {
         activity.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
         while (true) {
             message = settings.prefs.getString("update_message", "") ?: ""
-            if (settings.prefs.getString("update_state", "") == "READY_TO_INSTALL" && activity.packageManager.canRequestPackageInstalls()) {
+            if (GitHubCredentials(activity, GitHubCredentials.Purpose.UPDATE).configured() && settings.prefs.getString("update_state", "") == "READY_TO_INSTALL" && activity.packageManager.canRequestPackageInstalls()) {
                 try { requestInstall(activity, db) } catch (e: Exception) { updateStatus(activity, "FAILED", "更新安裝失敗：${e.message}") }
             }
             val confirmation = settings.prefs.getString("install_confirmation", null)
@@ -71,7 +72,7 @@ suspend fun requestInstall(activity: Context, db: RecorderDataBase) = withContex
     try {
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(activity.packageName); setSize(apk.length())
-            if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
         }
         sessionId = installer.createSession(params)
         settings.prefs.edit().putInt("installer_session", sessionId).commit()
@@ -106,6 +107,6 @@ fun recoverInstaller(context: Context) {
 
 suspend fun updateWhenIdle(context: Context, db: RecorderDataBase) {
     val settings = AccountSettings(context)
-    if (settings.agreementAccepted && settings.prefs.getString("update_state", "") == "READY_TO_INSTALL" && context.packageManager.canRequestPackageInstalls())
+    if (settings.agreementAccepted && GitHubCredentials(context, GitHubCredentials.Purpose.UPDATE).configured() && settings.prefs.getString("update_state", "") == "READY_TO_INSTALL" && context.packageManager.canRequestPackageInstalls())
         runCatching { requestInstall(context, db) }.onFailure { updateStatus(context, "FAILED", "更新安裝失敗：${it.message}") }
 }

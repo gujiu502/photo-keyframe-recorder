@@ -46,7 +46,8 @@ class DriveBackup @Inject constructor(@ApplicationContext private val context: C
     }
     suspend fun onAuthorizationGranted() {
         for (row in dao.all().filter { it.accountId == settings.accountId && it.state in setOf("AUTH_REQUIRED", "DELETE_AUTH_REQUIRED") }) retry(row.sessionId)
-        reconcile()
+        // Legacy Drive records remain accessible; do not enqueue new recordings.
+        for (row in dao.all().filter { it.accountId == settings.accountId && it.state in setOf("QUEUED", "UPLOADING", "PARTIAL", "FAILED_RETRYABLE") }) enqueue(row.sessionId)
         checkOnLaunch()
     }
     fun checkOnLaunch() {

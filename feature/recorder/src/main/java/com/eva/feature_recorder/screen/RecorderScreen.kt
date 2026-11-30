@@ -55,9 +55,7 @@ internal fun VoiceRecorderScreen(
 	val activeId by keyframes.sessions.activeId.collectAsStateWithLifecycle()
 	val items by keyframes.items.collectAsStateWithLifecycle()
 	val exporting by keyframes.exporting.collectAsStateWithLifecycle()
-	var pendingVideo by rememberSaveable { mutableStateOf<String?>(null) }
 	val recorderAction: (RecorderAction) -> Unit = { action ->
-		if (action is RecorderAction.SaveRecorderAction) pendingVideo = activeId
 		onRecorderAction(action)
 	}
 
@@ -109,7 +107,7 @@ internal fun VoiceRecorderScreen(
 				modifier = Modifier.fillMaxSize(),
 			) {
 				KeyframeTools(recorderState, { recorderTimer().toString().substringBefore('.') },
-					recorderAction, pendingVideo, { pendingVideo = null }, keyframes)
+					recorderAction, keyframes)
 			}
 		}
 	}

@@ -56,9 +56,14 @@ class RecorderApp : Application(), Configuration.Provider {
 		RemoveTrashRecordingWorker.startRepeatWorker(applicationContext)
 		// update path worker
 		UpdateRecordingPathWorker.startWorker(applicationContext)
+		val lectureJobs = NewLectureJobs(applicationContext)
+		val github = GitHubBackupConfig(applicationContext)
 		background.launch {
-			db.sessionDao().completed().distinctUntilChanged().collect {
-				runCatching { backup.reconcile() }
+			db.sessionDao().completed().distinctUntilChanged().collect { sessions ->
+				for (session in sessions.filter { it.startedAt >= lectureJobs.cutoff }) {
+					runCatching { lectureJobs.enqueueVideo(session.sessionId) }
+					runCatching { github.enqueue(session.sessionId) }
+				}
 				updateWhenIdle(applicationContext, db)
 			}
 		}

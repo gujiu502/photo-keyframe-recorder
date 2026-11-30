@@ -5,6 +5,8 @@ import android.content.pm.PackageManager
 import androidx.hilt.work.HiltWorker
 import androidx.work.*
 import com.eva.cloud.sha256
+import com.eva.cloud.PrivateGitHub
+import com.eva.cloud.GitHubCredentials
 import com.eva.database.AccountSettings
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
@@ -16,56 +18,36 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.TimeUnit
 
-private const val REPO = "https://api.github.com/repos/gujiu502/photo-keyframe-recorder"
 private const val ASSETS = "https://github.com/gujiu502/photo-keyframe-recorder/releases/download/"
 private const val MAX_APK = 256L * 1024 * 1024
-
-/** Only this repository can provide update metadata. Redirects never forward credentials. */
-fun updateConnection(url: String): HttpURLConnection {
-    var current = URL(url)
-    repeat(6) {
-        require(current.protocol == "https" && current.userInfo == null && current.port in setOf(-1, 443) &&
-            current.host in setOf("api.github.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")) { "更新來源不可信" }
-        val c = (current.openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = false; connectTimeout = 30_000; readTimeout = 60_000
-            setRequestProperty("User-Agent", "PhotoKeyframeRecorder/${BuildConfig.VERSION_NAME}")
-        }
-        if (c.responseCode in setOf(301, 302, 303, 307, 308)) {
-            val location = c.getHeaderField("Location"); c.disconnect(); current = URL(current, requireNotNull(location))
-        } else { if (c.responseCode !in 200..299) { val code = c.responseCode; c.disconnect(); throw IOException("更新伺服器回應 $code") }; return c }
-    }
-    error("更新重新導向過多")
-}
-fun readUpdateJson(url: String): String {
-    val c = updateConnection(url)
-    return try { c.inputStream.use { input ->
-        val out = java.io.ByteArrayOutputStream(); val buffer = ByteArray(8192)
-        while (true) { val n = input.read(buffer); if (n < 0) break; require(out.size() + n <= 512 * 1024); out.write(buffer, 0, n) }
-        out.toString("UTF-8")
-    } }
-    finally { c.disconnect() }
-}
 
 @HiltWorker
 class UpdateWorker @AssistedInject constructor(@Assisted context: Context, @Assisted params: WorkerParameters, private val db: com.eva.database.RecorderDataBase) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val settings = AccountSettings(applicationContext)
         if (!settings.agreementAccepted) return@withContext Result.success()
+        val credentials = GitHubCredentials(applicationContext, GitHubCredentials.Purpose.UPDATE)
+        if (!credentials.configured()) {
+            updateStatus(applicationContext, "IDLE", "尚未設定私人更新唯讀授權，本機錄音可正常使用")
+            return@withContext Result.success()
+        }
         try {
+            val client = PrivateGitHub(PrivateGitHub.UPDATE_REPO, credentials.read())
+            client.requirePrivate()
             updateStatus(applicationContext, "CHECKING", "正在檢查更新")
-            val releases = JSONArray(readUpdateJson("$REPO/releases?per_page=20"))
+            val releases = JSONArray(client.text("/releases?per_page=20"))
             val release = (0 until releases.length()).map { releases.getJSONObject(it) }.firstOrNull {
                 !it.getBoolean("draft") && (settings.prefs.getBoolean("beta_channel", false) || !it.getBoolean("prerelease"))
             } ?: run { updateStatus(applicationContext, "IDLE", "目前沒有可用更新"); return@withContext Result.success() }
             val assets = release.getJSONArray("assets")
-            val manifestUrl = (0 until assets.length()).map { assets.getJSONObject(it) }.firstOrNull { it.getString("name") == "update.json" }?.getString("browser_download_url")
-                ?: run { updateStatus(applicationContext, "IDLE", "目前沒有可用更新"); return@withContext Result.success() }
-            require(manifestUrl.startsWith(ASSETS))
-            val json = JSONObject(readUpdateJson(manifestUrl))
+            val list = (0 until assets.length()).map { assets.getJSONObject(it) }
+            val manifest = list.singleOrNull { it.getString("name") == "update.json" } ?: run {
+                updateStatus(applicationContext, "IDLE", "目前沒有可用的更新"); return@withContext Result.success()
+            }
+            val connection = client.asset(manifest.getLong("id"))
+            val json = try { JSONObject(PrivateGitHub.readSmall(connection)) } finally { connection.disconnect() }
             require(json.getInt("schemaVersion") == 1)
             val version = json.getLong("versionCode")
             val minimum = json.getLong("minSupportedVersionCode")
@@ -76,15 +58,20 @@ class UpdateWorker @AssistedInject constructor(@Assisted context: Context, @Assi
             }
             val url = json.getString("apkUrl"); val hash = json.getString("sha256")
             require(url.startsWith(ASSETS) && url.endsWith(".apk") && hash.matches(Regex("[a-fA-F0-9]{64}")))
+            val releaseTag = release.getString("tag_name")
+            val apkName = url.removePrefix("$ASSETS$releaseTag/")
+            require(apkName.matches(Regex("[A-Za-z0-9_.-]+[.]apk")))
+            val asset = list.single { it.getString("name") == apkName && it.getString("browser_download_url") == url }
             settings.prefs.edit().putString("update_manifest", json.toString()).putBoolean("mandatory_update", BuildConfig.VERSION_CODE < minimum).apply()
             val dir = File(applicationContext.filesDir, "updates").apply { mkdirs() }
             val apk = File(dir, "update-$version.apk")
             if (!apk.exists() || sha256 { apk.inputStream() } != hash.lowercase()) {
                 updateStatus(applicationContext, "DOWNLOADING", "正在下載更新 ${json.getString("versionName")}")
                 val temp = File(dir, "update-$version.tmp")
-                val c = updateConnection(url)
+                val c = client.asset(asset.getLong("id"))
                 try {
-                    val size = c.contentLengthLong
+                    val size = asset.getLong("size")
+                    require(c.contentLengthLong == -1L || c.contentLengthLong == size)
                     require(size in 1..MAX_APK && dir.usableSpace > size * 2 + 50L * 1024 * 1024) { "儲存空間不足或安裝檔大小無效" }
                     c.inputStream.use { input -> temp.outputStream().use { out ->
                         val buffer = ByteArray(64 * 1024); var received = 0L
@@ -103,8 +90,8 @@ class UpdateWorker @AssistedInject constructor(@Assisted context: Context, @Assi
             Result.success()
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
-            updateStatus(applicationContext, "FAILED", "更新失敗：${e.message}。本地資料仍保留")
-            if (e is IOException) Result.retry() else Result.failure()
+            updateStatus(applicationContext, "FAILED", "更新失敗：請檢查私人庫、唯讀授權、網路或 APK 校驗；本地資料仍保留")
+            if (e is IOException && runAttemptCount < 4) Result.retry() else Result.failure()
         }
     }
 }

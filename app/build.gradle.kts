@@ -18,8 +18,8 @@ android {
 		applicationId = "com.gujiu502.lectureframe"
 		minSdk = libs.versions.minSdk.get().toInt()
 		targetSdk = libs.versions.compileSdk.get().toInt()
-		versionCode = 8
-		versionName = "0.5.0"
+		versionCode = 9
+		versionName = "0.5.1"
 		ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
 		val webClientId = providers.gradleProperty("GOOGLE_WEB_CLIENT_ID").orElse(providers.environmentVariable("GOOGLE_WEB_CLIENT_ID")).getOrElse("")
 		require(webClientId.isEmpty() || webClientId.matches(Regex("[A-Za-z0-9.-]+\\.apps\\.googleusercontent\\.com")))
@@ -36,11 +36,12 @@ android {
 	}
 
 	signingConfigs {
+        val signingDir = providers.environmentVariable("PKR_SIGNING_DIR").orNull?.let { file(it) } ?: rootProject.file(".signing")
         val properties = Properties()
-        rootProject.file(".signing/release.properties").takeIf { it.exists() }?.inputStream()?.use { properties.load(it) }
+        signingDir.resolve("release.properties").takeIf { it.exists() }?.inputStream()?.use { properties.load(it) }
         fun secret(name: String): String? = System.getenv(name) ?: properties.getProperty(name)
-        if (rootProject.file(".signing/release.jks").exists()) create("release") {
-            storeFile = rootProject.file(".signing/release.jks")
+        if (signingDir.resolve("release.jks").exists()) create("release") {
+            storeFile = signingDir.resolve("release.jks")
             storePassword = secret("ANDROID_KEYSTORE_PASSWORD")
             keyAlias = secret("ANDROID_KEY_ALIAS")
             keyPassword = secret("ANDROID_KEY_PASSWORD")
