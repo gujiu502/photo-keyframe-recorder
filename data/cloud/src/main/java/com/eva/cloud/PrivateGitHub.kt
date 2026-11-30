@@ -11,7 +11,7 @@ import kotlinx.coroutines.ensureActive
 class GitHubHttpError(val code: Int) : IOException("GitHub HTTP $code")
 
 /** Fixed API origins; no auth on redirects, no arbitrary upload URL from JSON. */
-class PrivateGitHub(private val fullName: String, private val token: String) {
+class PrivateGitHub(private val fullName: String, private val token: String, private val connectionFactory: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection }) {
     init { require(validRepo(fullName)) }
     private val path = "/repos/$fullName"
     fun repository(): JSONObject = json("")
@@ -74,7 +74,7 @@ class PrivateGitHub(private val fullName: String, private val token: String) {
     private fun open(url: URL, accept: String, authenticated: Boolean): HttpURLConnection {
         check(url.protocol == "https" && url.userInfo == null && url.port in setOf(-1, 443))
         if (authenticated) check(url.host in setOf("api.github.com", "uploads.github.com"))
-        return (url.openConnection() as HttpURLConnection).apply {
+        return connectionFactory(url).apply {
             instanceFollowRedirects = false; connectTimeout = 30000; readTimeout = 60000
             setRequestProperty("User-Agent", "PhotoKeyframeRecorder")
             setRequestProperty("Accept", accept)

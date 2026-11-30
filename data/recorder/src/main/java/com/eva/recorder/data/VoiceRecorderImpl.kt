@@ -43,18 +43,24 @@ internal class VoiceRecorderImpl(
 	private val settings: RecorderAudioSettingsRepo,
 	private val locationProvider: LocationProvider,
 	private val sessions: com.eva.database.SessionStore,
+	private val liveSpeech: com.eva.transcription.LiveCapturePort,
+	private val pcmFactory: PcmSourceFactory = PcmSourceFactory { rate, channels -> AndroidPcmSource(rate, channels) },
 ) : VoiceRecorder {
 
 	private val sampleTime = RecorderConstants.AMPS_READ_DELAY_RATE
 
 	private val _stopWatch = RecorderStopWatch(delayTime = sampleTime)
 
-	init { sessions.position = _stopWatch::currentPositionMs }
+	@Volatile private var _pcm: PcmCaptureEngine? = null
+    @Volatile private var _lastPcmPosition: Long? = null
+    private var _activeMime = "audio/mp4"
+    private fun positionMs() = _pcm?.positionMs ?: _lastPcmPosition ?: _stopWatch.currentPositionMs()
+    init { sessions.position = ::positionMs }
 
 	private val _pcmReader by lazy {
 		MediaRecorderAmplitudeReader(
-			amplitude = { _recorder?.maxAmplitude ?: 0 },
-			position = _stopWatch::currentPositionMs,
+			amplitude = { _pcm?.peak ?: _recorder?.maxAmplitude ?: 0 },
+			position = ::positionMs,
 		)
 	}
 
@@ -125,6 +131,7 @@ internal class VoiceRecorderImpl(
 
 		val audioSettings = settings.audioSettings()
 		val format = RecordFormats.fromEncoder(audioSettings.encoders)
+        _activeMime = format.mimeType
 		val quality = audioSettings.quality
 		val channelCount = if (audioSettings.enableStereo) 2 else 1
 
@@ -190,13 +197,10 @@ internal class VoiceRecorderImpl(
 	private suspend fun updateRecordingToExternalStorage(recordingFile: File): Result<Long> {
 		// update the file
 		try {
-			val audioSettings = settings.audioSettings()
-			val format = RecordFormats.fromEncoder(audioSettings.encoders)
-
 			Log.d(TAG, "RECORDER FILE UPDATED")
 			return fileProvider.transferFileDataToStorage(
 				file = recordingFile,
-				mimeType = format.mimeType
+				mimeType = _activeMime
 			)
 		} finally {
 			// set recording uri to null and close the socket
@@ -233,17 +237,42 @@ internal class VoiceRecorderImpl(
 				Log.d(TAG, "CURRENT URI IS ALREADY SET")
 				return@tryWithLock
 			}
-			_stopWatch.prepare()
-			sessions.start()
-			Log.i(TAG, "PREPARING FILE FOR RECORDING")
-			initiateRecorderParams()
-			// prepare the recorder
-			_recorder?.prepare()
-			Log.d(TAG, "RECORDER PREPARED")
-			//start the recorder
-			_recorder?.start()
-			_stopWatch.startOrResume()
-			Log.d(TAG, "RECORDER STARTED")
+            val experimental = liveSpeech.consumeExperimentalRequest()
+            val audioSettings = if (experimental) settings.audioSettings() else null
+            if (audioSettings != null) check(!audioSettings.useBluetoothMic && !audioSettings.addLocationInfoInRecording && !audioSettings.skipSilences) {
+                "實驗 PCM 只支援內建麥克風、不含定位與跳過靜音；請關閉這些設定或使用原錄音引擎"
+            }
+            _lastPcmPosition = null
+            _stopWatch.prepare()
+            val id = sessions.start()
+            try {
+                if (audioSettings == null) {
+                    liveSpeech.attachSession(id, false)
+                    initiateRecorderParams()
+                    requireNotNull(_recorder).prepare()
+                    requireNotNull(_recorder).start()
+                } else {
+                    check(_hasRecordPermission) { "尚未取得錄音授權" }
+                    check(_pcm == null)
+                    _recorder?.release(); _recorder = null
+                    val rate = audioSettings.quality.sampleRate
+                    val channels = if (audioSettings.enableStereo) 2 else 1
+                    val file = fileProvider.createFileForRecording(".wav")
+                    _recordingFile = file; _activeMime = "audio/wav"
+                    sessions.dao.audio(id, file.absolutePath, _activeMime)
+                    val source = pcmFactory.create(rate, channels)
+                    val engine = try { PcmCaptureEngine(file, rate, channels, source,
+                        { samples, count, frame -> liveSpeech.offerPcm(id, rate, channels, frame, samples, count) },
+                        { errors.tryEmit("實驗 PCM 錄音出現錯誤，正嘗試保存已錄資料") }) }
+                    catch (e: Exception) { source.close(); throw e }
+                    _pcm = engine
+                    liveSpeech.attachSession(id, true)
+                    engine.start()
+                }
+                _stopWatch.startOrResume()
+            } catch (e: Exception) {
+                runCatching { _pcm?.close() }; liveSpeech.attachSession(null, false); throw e
+            }
 		}
 	}
 
@@ -251,17 +280,19 @@ internal class VoiceRecorderImpl(
 		// staring an operation lock it
 		return _lock.withLock(this) {
 			val file = _recordingFile ?: return Result.failure(RecorderNotConfiguredException())
-			val metadata = runCatching { sessions.activeId.value?.let { sessions.dao.state(it, "FINALIZING", _stopWatch.currentPositionMs()) } }
-			// reset the timer
-			Log.d(TAG, "STOPWATCH STOPPED")
-			_stopWatch.stop()
-			//stop the ongoing recording
-			_recorder?.stop()
-			metadata.getOrThrow() // Even a full/failed DB must not prevent closing the audio container.
-			Log.d(TAG, "RECORDER STOPPED")
-			Result.success(0L)
-			// update the file
-			updateRecordingToExternalStorage(file)
+            val id = sessions.activeId.value
+            val metadata = runCatching { id?.let { sessions.dao.state(it, "FINALIZING", positionMs()) } }
+            _stopWatch.stop()
+            try {
+                val pcm = _pcm
+                if (pcm != null) {
+                    pcm.close(); _lastPcmPosition = pcm.positionMs; _pcm = null
+                    check(pcm.frames > 0) { "沒有有效 PCM 音訊；已保留原件" }
+                    id?.let { sessions.dao.state(it, "FINALIZING", positionMs()) }
+                } else requireNotNull(_recorder).stop()
+            } finally { liveSpeech.attachSession(null, false) }
+            metadata.getOrThrow()
+            updateRecordingToExternalStorage(file)
 		}
 	}
 
@@ -270,9 +301,9 @@ internal class VoiceRecorderImpl(
 			try {
 				//pause recorder
 				Log.d(TAG, "STOPWATCH PAUSED")
-				_recorder?.pause()
+				_pcm?.pause() ?: _recorder?.pause()
 				_stopWatch.pause()
-				sessions.activeId.value?.let { sessions.dao.state(it, "PAUSED", _stopWatch.currentPositionMs()) }
+				sessions.activeId.value?.let { sessions.dao.state(it, "PAUSED", positionMs()) }
 				Log.d(TAG, "RECORDER PAUSED")
 			} catch (e: IOException) {
 				e.printStackTrace()
@@ -285,9 +316,9 @@ internal class VoiceRecorderImpl(
 			try {
 				//resume stopwatch
 				Log.d(TAG, "STOPWATCH RESUMED")
-				_recorder?.resume()
+				_pcm?.start() ?: _recorder?.resume()
 				_stopWatch.startOrResume()
-				sessions.activeId.value?.let { sessions.dao.state(it, "ACTIVE", _stopWatch.currentPositionMs()) }
+				sessions.activeId.value?.let { sessions.dao.state(it, "ACTIVE", positionMs()) }
 				Log.d(TAG, "RECORDER RESUMED")
 			} catch (e: IOException) {
 				e.printStackTrace()
@@ -304,7 +335,8 @@ internal class VoiceRecorderImpl(
 				_stopWatch.cancel()
 				//stop the ongoing recording
 				Log.d(TAG, "RECORDER STOPPED")
-				runCatching { _recorder?.stop() }
+				if (_pcm != null) { requireNotNull(_pcm).close(); _pcm = null } else runCatching { _recorder?.stop() }
+                liveSpeech.attachSession(null, false)
 				// delete the current recording
 				stopAndDeleteFileMetaData()
 				sessions.activeId.value?.let { sessions.discard(it) }
@@ -318,6 +350,8 @@ internal class VoiceRecorderImpl(
 	override fun releaseResources() {
 		try {
 			// An interrupted recording must remain available to recovery.
+            runCatching { _pcm?.close() }; _pcm = null
+            liveSpeech.attachSession(null, false)
 			sessions.activeId.value = null
 		} finally {
 			//set recording file to null

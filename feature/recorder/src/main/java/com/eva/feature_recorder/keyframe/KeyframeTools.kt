@@ -51,7 +51,6 @@ internal fun KeyframeTools(
     val unfinished by vm.unfinished.collectAsStateWithLifecycle()
     val active by vm.sessions.activeId.collectAsStateWithLifecycle()
     val namingRequested by vm.sessions.namingRequested.collectAsStateWithLifecycle()
-    LaunchedEffect(active) { vm.liveSpeech.attachMediaRecorder(active) }
     LaunchedEffect(namingRequested, state) {
         if (namingRequested && state == RecorderState.RECORDING) onAction(com.eva.recorder.domain.models.RecorderAction.PauseRecorderAction)
     }
@@ -90,6 +89,7 @@ internal fun KeyframeTools(
                 TextButton(onClick = vm::cancelVideo) { Text("取消匯出") }
             }
         }
+        if (active == null && state in listOf(RecorderState.IDLE, RecorderState.CANCELLED, RecorderState.COMPLETED)) LiveCaptureSetup(vm.liveSpeech)
         if (state in listOf(RecorderState.RECORDING, RecorderState.PAUSED)) {
             LiveSpeechPanel(vm.liveSpeech.bridge)
                 OutlinedButton(onClick = {

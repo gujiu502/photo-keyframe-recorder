@@ -21,4 +21,6 @@ dependencies {
 	implementation(project(":data:recordings"))
 	implementation(project(":data:bookmarks"))
 	implementation(project(":data:database"))
+	implementation(project(":data:transcription"))
+	androidTestImplementation(libs.androidx.room.ktx)
 }

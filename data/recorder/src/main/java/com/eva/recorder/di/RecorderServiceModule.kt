@@ -26,12 +26,14 @@ internal object RecorderServiceModule {
 		settings: RecorderAudioSettingsRepo,
 		locationProvider: LocationProvider,
 		sessions: com.eva.database.SessionStore,
+		liveSpeech: com.eva.transcription.LiveSpeechController,
 	): VoiceRecorder = VoiceRecorderImpl(
 		context = context,
 		fileProvider = fileProvider,
 		settings = settings,
 		locationProvider = locationProvider,
 		sessions = sessions,
+		liveSpeech = liveSpeech,
 	)
 
 	@Provides

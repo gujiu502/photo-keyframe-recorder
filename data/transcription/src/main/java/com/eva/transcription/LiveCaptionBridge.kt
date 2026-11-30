@@ -25,7 +25,7 @@ fun interface WindowRecognizer {
 fun interface LectureInterpreter { suspend fun explain(recent: List<FinalCaption>): String }
 
 /** Best-effort processing; the recording producer never waits on ASR or interpretation. */
-class LiveCaptionBridge(private val scope: CoroutineScope, private val recognizer: WindowRecognizer, private val clock: () -> Long = { System.nanoTime() / 1_000_000 }) {
+class LiveCaptionBridge(private val scope: CoroutineScope, private val recognizer: WindowRecognizer, private val clock: () -> Long = { System.nanoTime() / 1_000_000 }, private val onFinal: suspend (String, FinalCaption) -> Unit = { _, _ -> }) {
     private val mutable = MutableStateFlow(LiveSpeechState())
     val state = mutable.asStateFlow()
     private val audio = Channel<AudioWindow>(2)
@@ -69,6 +69,8 @@ class LiveCaptionBridge(private val scope: CoroutineScope, private val recognize
         else -> "等待語音片段"
     }
     private fun active(s: LiveSpeechState) = s.sessionId != null && s.sourceAvailable && s.keyConfigured && (s.captionsEnabled || (s.interpretationEnabled && interpreter != null))
+    fun wantsAudio(id: String) = mutable.value.let { it.sessionId == id && active(it) }
+    fun reportDroppedWindow(id: String) { mutable.update { if (it.sessionId == id) it.copy(speechStatus = "字幕忙碌，略過語音片段；原始錄音不受影響") else it } }
     fun offer(window: AudioWindow): Boolean {
         val s = mutable.value
         if (!active(s) || window.sessionId != s.sessionId || window.startMs < 0 || window.samples.isEmpty() || window.samples.size > 16_000 * 30) return false
@@ -95,7 +97,10 @@ class LiveCaptionBridge(private val scope: CoroutineScope, private val recognize
                             val before = mutable.value.finals.lastOrNull()
                             if (before == caption || (before?.text == caption.text && before.endMs == caption.endMs)) return@recognize
                             mutable.update { it.copy(partial = "", finals = (it.finals + caption).takeLast(200), speechStatus = "已取得定稿字幕") }
-                            if (mutable.value.interpretationEnabled && interpreter != null) explain.trySend(caption)
+                            if (gen == generation) {
+                                try { onFinal(window.sessionId, caption) } catch (e: CancellationException) { throw e } catch (_: Exception) { /* Recording and captions remain independent of transcript I/O. */ }
+                                if (mutable.value.interpretationEnabled && interpreter != null) explain.trySend(caption)
+                            }
                         } else mutable.update { it.copy(partial = text, speechStatus = "辨識暫時字幕…") }
                     } } catch (e: CancellationException) { throw e } catch (_: Exception) {
                         if (gen == generation) mutable.update { it.copy(partial = "", speechStatus = "語音辨識暫時失敗；原始錄音照常保存") }

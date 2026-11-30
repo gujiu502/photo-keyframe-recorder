@@ -51,7 +51,7 @@ internal class RecorderFileProviderImpl(
 			val file = File.createTempFile("some_recordings", ext, _tempRecordingDir)
 			val active = sessions.dao.unfinishedList().lastOrNull { it.status == "ACTIVE" && it.audioPath == null }
 			active?.let { sessions.dao.audio(it.sessionId, file.absolutePath, when (extension) {
-				".opus", ".ogg" -> "audio/ogg"; ".amr" -> "audio/amr"; ".3gp" -> "audio/3gpp"; else -> "audio/mp4"
+				".wav" -> "audio/wav"; ".opus", ".ogg" -> "audio/ogg"; ".amr" -> "audio/amr"; ".3gp" -> "audio/3gpp"; else -> "audio/mp4"
 			}) }
 			Log.d(LOGGER_TAG, "FILE CREATED FOR RECORDING NAME: ${file.name}")
 			file
@@ -115,7 +115,7 @@ internal class RecorderFileProviderImpl(
 				val newMetaData = ContentValues().apply {
 					sessionId?.let { sessions.dao.session(it) }?.let { session ->
 						val name = session.fileName ?: "錄音_${java.time.Instant.ofEpochMilli(session.startedAt).atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss"))}"
-						put(MediaStore.Audio.AudioColumns.DISPLAY_NAME, "$name.${android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) ?: "m4a"}")
+						put(MediaStore.Audio.AudioColumns.DISPLAY_NAME, "$name.${if (mimeType == "audio/wav") "wav" else android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) ?: "m4a"}")
 						put(MediaStore.Audio.AudioColumns.TITLE, name)
 					}
 					put(MediaStore.Audio.AudioColumns.IS_PENDING, 0)
@@ -148,7 +148,7 @@ internal class RecorderFileProviderImpl(
 		}
 
 		// file name
-		val fileName = if (sessionId != null) "Lecture-$sessionId.${android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) ?: "m4a"}" else buildString {
+		val fileName = if (sessionId != null) "Lecture-$sessionId.${if (mimeType == "audio/wav") "wav" else android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) ?: "m4a"}" else buildString {
 			append(fileSettings.name)
 			append("-")
 			append(namingStrategy)

@@ -67,6 +67,12 @@ class KeyframeViewModel @Inject constructor(
                 check(id != sessions.activeId.value) { "這次錄音尚未停止" }
                 val file = File(requireNotNull(session.audioPath) { "尚無音訊，可導出照片或捨棄這次錄音。" })
                 withContext(Dispatchers.IO) {
+                    if (session.mimeType == "audio/wav") {
+                        check(file.canonicalFile.parentFile?.name == "temp_recordings")
+                        val duration = com.eva.database.PcmWaveFile.repairInterrupted(file)
+                        check(duration > 0) { "沒有有效 PCM 音訊" }
+                        sessions.dao.state(id, "RECOVERY_REQUIRED", duration)
+                    }
                     MediaMetadataRetriever().use { reader ->
                         reader.setDataSource(file.absolutePath)
                         check((reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0) > 0) {
@@ -74,7 +80,7 @@ class KeyframeViewModel @Inject constructor(
                         }
                     }
                 }
-                sessions.dao.state(id, "FINALIZING", session.positionMs)
+                sessions.dao.state(id, "FINALIZING", sessions.dao.session(id)?.positionMs ?: session.positionMs)
                 audioFiles.transferFileDataToStorage(file, session.mimeType).getOrThrow()
                 messages.emit("已恢復錄音與照片關鍵幀")
             } catch (e: Exception) { messages.emit(e.message ?: "恢復失敗，原始檔案已保留") }
