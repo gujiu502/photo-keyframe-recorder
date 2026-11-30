@@ -20,9 +20,10 @@ class PcmSpeechTap(private val scope: CoroutineScope, private val bridge: LiveCa
             if (current != block.id || rate != block.rate || channels != block.channels || expected != block.startFrame) {
                 if (current == block.id) flush(block.id)
                 current = block.id; rate = block.rate; channels = block.channels; windowStart = block.startFrame * 1000 / rate
+                window = FloatArray(bridge.windowSamples(block.id)); count = 0
                 resampler = Pcm16kResampler(rate) { value ->
                     window[count++] = value
-                    if (count == window.size) { bridge.offer(AudioWindow(block.id, windowStart, window)); window = FloatArray(32_000); count = 0; windowStart += 2000 }
+                    if (count == window.size) { bridge.offer(AudioWindow(block.id, windowStart, window)); val ms = window.size / 16; window = FloatArray(bridge.windowSamples(block.id)); count = 0; windowStart += ms }
                 }
             }
             for (i in block.samples.indices step channels) {

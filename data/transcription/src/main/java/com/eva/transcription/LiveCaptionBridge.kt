@@ -14,6 +14,7 @@ data class LiveSpeechState(
     val sessionId: String? = null, val sourceAvailable: Boolean = false,
     val captionsEnabled: Boolean = false, val interpretationEnabled: Boolean = false,
     val keyConfigured: Boolean = false, val interpreterConfigured: Boolean = false,
+    val providerName: String = "NVIDIA",
     val partial: String = "", val finals: List<FinalCaption> = emptyList(),
     val explanations: List<LectureExplanation> = emptyList(),
     val speechStatus: String = "即時字幕尚未啟用", val interpretationStatus: String = "AI 解讀尚未啟用",
@@ -38,11 +39,11 @@ class LiveCaptionBridge(private val scope: CoroutineScope, private val recognize
     private var asrJob: Job? = null
     private var aiJob: Job? = null
     private fun resetQueues() { while (audio.tryReceive().isSuccess) {}; while (explain.tryReceive().isSuccess) {} }
-    fun attachSession(id: String?, sourceAvailable: Boolean, keyConfigured: Boolean) = synchronized(guard) {
+    fun attachSession(id: String?, sourceAvailable: Boolean, keyConfigured: Boolean, providerName: String = "NVIDIA") = synchronized(guard) {
         if (mutable.value.sessionId != id) {
             generation++; asrJob?.cancel(); aiJob?.cancel(); resetQueues(); lastInsightAt = null; lastInsightText = null
-            mutable.value = LiveSpeechState(sessionId = id, sourceAvailable = sourceAvailable, keyConfigured = keyConfigured, interpreterConfigured = interpreter != null)
-        } else mutable.update { it.copy(sourceAvailable = sourceAvailable, keyConfigured = keyConfigured) }
+            mutable.value = LiveSpeechState(sessionId = id, sourceAvailable = sourceAvailable, keyConfigured = keyConfigured, interpreterConfigured = interpreter != null, providerName = providerName)
+        } else mutable.update { it.copy(sourceAvailable = sourceAvailable, keyConfigured = keyConfigured, providerName = providerName) }
         startJobs()
     }
     fun configureInterpreter(provider: LectureInterpreter?) = synchronized(guard) {
@@ -65,10 +66,11 @@ class LiveCaptionBridge(private val scope: CoroutineScope, private val recognize
     private fun speechStatus(enabled: Boolean, state: LiveSpeechState) = when {
         !enabled -> "即時字幕尚未啟用"
         !state.sourceAvailable -> "目前錄音器無安全即時 PCM 輸出；原始錄音照常保存"
-        !state.keyConfigured -> "請先設定 NVIDIA API 金鑰"
+        !state.keyConfigured -> if (state.providerName == "NVIDIA") "請先設定 NVIDIA API 金鑰" else "請先配對 Windows 本機 API 並保持 USB 連線"
         else -> "等待語音片段"
     }
     private fun active(s: LiveSpeechState) = s.sessionId != null && s.sourceAvailable && s.keyConfigured && (s.captionsEnabled || (s.interpretationEnabled && interpreter != null))
+    fun windowSamples(id: String) = if (mutable.value.sessionId == id && mutable.value.providerName != "NVIDIA") 96_000 else 32_000
     fun wantsAudio(id: String) = mutable.value.let { it.sessionId == id && active(it) }
     fun reportDroppedWindow(id: String) { mutable.update { if (it.sessionId == id) it.copy(speechStatus = "字幕忙碌，略過語音片段；原始錄音不受影響") else it } }
     fun offer(window: AudioWindow): Boolean {

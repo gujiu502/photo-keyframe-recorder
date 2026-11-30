@@ -3,7 +3,6 @@ package com.eva.recorderapp
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.test.platform.app.InstrumentationRegistry
-import com.eva.cloud.PrivateGitHub
 import com.eva.cloud.sha256
 import com.eva.database.*
 import com.eva.database.entity.RecordingSessionEntity
@@ -22,7 +21,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class PrivateLectureFixtureTest {
-    @Test fun synthetic125MinuteBackupMockUploadAndRestore() = runBlocking {
+    @Test fun synthetic125MinuteLocalZipAndRestore() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val fixture = File(context.filesDir, "pkr-fixtures/synthetic-lecture-125min.m4a")
         assertTrue("Place the generated synthetic fixture in the isolated evaluator", fixture.isFile)
@@ -37,29 +36,15 @@ class PrivateLectureFixtureTest {
             db.sessionDao().insertSession(RecordingSessionEntity(id, 1, status="COMPLETE", audioPath=fixture.absolutePath, recordingId=42, positionMs=7_500_000, mimeType="audio/mp4", exportUri=Uri.fromFile(fixture).toString(), courseName="SYNTHETIC ONLY"))
             LectureExporter(context, sessions).exportStream(zip.outputStream(), Uri.fromFile(fixture), 42, id, "SYNTHETIC ONLY")
             val zipHash = sha256 { zip.inputStream() }; val sourceHash = sha256 { fixture.inputStream() }
-            var received = 0L; val digest = MessageDigest.getInstance("SHA-256")
-            val client = PrivateGitHub("fixture/private-backup", "synthetic-no-real-token") { url ->
-                object : HttpURLConnection(url) {
-                    override fun connect() {}; override fun disconnect() {}; override fun usingProxy() = false
-                    override fun getOutputStream(): OutputStream = object : OutputStream() {
-                        override fun write(b: Int) { digest.update(b.toByte()); received++ }
-                        override fun write(b: ByteArray, off: Int, len: Int) { digest.update(b, off, len); received += len }
-                    }
-                    override fun getResponseCode() = 201
-                    override fun getInputStream(): InputStream = JSONObject().put("state", "uploaded").put("size", received)
-                        .put("digest", "sha256:" + digest.digest().joinToString("") { "%02x".format(it) }).toString().byteInputStream()
-                }
-            }
-            val before = System.nanoTime(); val asset = client.upload(42, "synthetic-lecture.zip", zip) { true }; val uploadMs = (System.nanoTime() - before) / 1_000_000
-            assertEquals(zip.length(), received)
-            assertTrue(PrivateGitHub.matchesBackupAsset(asset.getString("state"), asset.getLong("size"), zip.length(), asset.getString("digest"), "sha256:$zipHash"))
+            assertTrue(zip.length() in 1..fixture.length()+1_000_000)
+            assertEquals(zipHash, sha256 { zip.inputStream() })
             ZipFile(zip).use { archive ->
                 val manifest = JSONObject(archive.getInputStream(archive.getEntry("manifest.json")).bufferedReader().readText())
                 assertEquals(id, manifest.getString("sessionId")); assertEquals(7_500_000L, manifest.getLong("durationMs")); assertNotNull(archive.getEntry("timeline.json"))
                 archive.getInputStream(archive.getEntry(manifest.getString("audioPath"))).use { source -> restored.outputStream().use { source.copyTo(it) } }
             }
             assertEquals(sourceHash, sha256 { restored.inputStream() }); assertEquals(fixture.length(), restored.length()); assertEquals(duration(fixture), duration(restored))
-            println("125-MIN synthetic audio=${fixture.length()} bytes ZIP=${zip.length()} bytes mock-upload=$received bytes ${uploadMs}ms; SHA and restored media duration=${duration(restored)}ms match")
+            println("125-MIN synthetic audio=${fixture.length()} bytes ZIP=${zip.length()} bytes local-only; SHA and restored media duration=${duration(restored)}ms match")
         } finally { db.close(); zip.delete(); restored.delete() }
     }
     @Test fun localModelHttpEndToEndWithSyntheticCaption() = runBlocking {

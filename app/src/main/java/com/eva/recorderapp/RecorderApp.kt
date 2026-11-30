@@ -57,14 +57,17 @@ class RecorderApp : Application(), Configuration.Provider {
 		// update path worker
 		UpdateRecordingPathWorker.startWorker(applicationContext)
 		val lectureJobs = NewLectureJobs(applicationContext)
-		val github = GitHubBackupConfig(applicationContext)
+        // Stop schedules left by previous direct versions. Retired workers are also hard no-ops.
+        val manager = androidx.work.WorkManager.getInstance(applicationContext)
+        manager.cancelUniqueWork("check-update-now")
+        manager.cancelUniqueWork("check-update-daily")
+        manager.cancelAllWorkByTag("github-lecture-backup")
+        getSharedPreferences("github_lecture_backup", MODE_PRIVATE).edit().putBoolean("enabled", false).apply()
 		background.launch {
 			db.sessionDao().completed().distinctUntilChanged().collect { sessions ->
 				for (session in sessions.filter { it.startedAt >= lectureJobs.cutoff }) {
 					runCatching { lectureJobs.enqueueVideo(session.sessionId) }
-					runCatching { github.enqueue(session.sessionId) }
 				}
-				updateWhenIdle(applicationContext, db)
 			}
 		}
 	}

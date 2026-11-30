@@ -118,8 +118,6 @@ fun AccountGate(activity: ComponentActivity, backup: DriveBackup, db: RecorderDa
     }
 }
 
-const val AGREEMENT = """錄音、照片關鍵幀及時間軸先儲存在手機。不同意雲端備份或網路、授權失敗，不影響本機錄音。請遵守課堂錄音及隱私規範。
+const val AGREEMENT = """錄音、照片關鍵幀及時間軸首先留在手機。個人直裝版不會上傳 GitHub 或查詢遠端更新。舊 Google Drive 備份保留，不自動新增新錄音備份。請遵守課堂錄音及隱私規範。
 
-選擇啟用私人 GitHub 備份時，指定的新錄音及關鍵幀才會傳到您驗證的獨立私人儲存庫。原 Google Drive 資料仍可在舊備份管理中查看。移除授權不會刪除遠端或本機錄音。已備份的資料應由本人管理。
-
-NVIDIA 語音辨識是選擇性雲端處理，只有本人明確開啟時才傳送音訊。本機 Whisper 仍可使用。更新使用獨立唯讀授權，安裝前會驗證雜湊、套件與相同簽章，並遵循 Android 系統確認。"""
+本機語音與 AI 解讀需您配對 Windows 本機服務並個別開啟；不走公網。NVIDIA 是另外選擇的雲端辨識，只有本人明確設定授權與開啟時才傳音訊。本機 Whisper 仍可使用。更新僅手動匯入同套件、同簽章且更高版本的 APK，遵循 Android 系統確認。"""

@@ -9,6 +9,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.eva.database.formatPosition
 import com.eva.transcription.LiveCaptionBridge
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun LiveSpeechPanel(bridge: LiveCaptionBridge) {
@@ -16,7 +17,7 @@ internal fun LiveSpeechPanel(bridge: LiveCaptionBridge) {
     var showCaptionSource by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("即時字幕（選擇性 NVIDIA 雲端辨識）", Modifier.weight(1f)); Switch(state.captionsEnabled, bridge::captions)
+            Text("即時字幕（${state.providerName}）", Modifier.weight(1f)); Switch(state.captionsEnabled, bridge::captions)
         }
         if (state.captionsEnabled) {
             Text(state.speechStatus, style = MaterialTheme.typography.bodySmall)
@@ -34,7 +35,7 @@ internal fun LiveSpeechPanel(bridge: LiveCaptionBridge) {
                 if (showCaptionSource) Text("原句：${result.source.text}")
             }
         }
-        if (state.captionsEnabled || state.interpretationEnabled) Text("啟用辨識表示同意將即時片段送至 NVIDIA。AI 解讀僅會將最近定稿字幕傳給您指定的本地模型，不使用新增雲端供應商。", style = MaterialTheme.typography.labelSmall)
+        if (state.captionsEnabled || state.interpretationEnabled) Text("${if (state.providerName == "NVIDIA") "啟用即同意將即時片段送至 NVIDIA。" else "本機模式每約六秒產生定稿字幕，經 USB 轉發到您的 Windows 電腦，不上傳雲端。"} AI 解讀僅送最近定稿字幕到配對的本機模型。", style = MaterialTheme.typography.labelSmall)
     }
 }
 
@@ -42,27 +43,32 @@ internal fun LiveSpeechPanel(bridge: LiveCaptionBridge) {
 @Composable
 internal fun LiveCaptureSetup(controller: com.eva.transcription.LiveSpeechController) {
     val requested by controller.experimentalRequested.collectAsStateWithLifecycle()
-    var showConfig by remember { mutableStateOf(false) }
-    var endpoint by remember { mutableStateOf(controller.endpoint) }
-    var model by remember { mutableStateOf(controller.model) }
-    var configured by remember { mutableStateOf(controller.endpoint.isNotBlank()) }
-    var error by remember { mutableStateOf("") }
+    val local by controller.localSelected.collectAsStateWithLifecycle()
+    val paired by controller.localPaired.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var dialog by remember { mutableStateOf(false) }
+    var code by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("下一次：實驗性即時 PCM 錄音（WAV）", Modifier.weight(1f))
-            Switch(requested, controller::requestExperimental)
+            Text("下一次：即時 PCM 錄音（實驗 WAV）", Modifier.weight(1f)); Switch(requested, controller::requestExperimental)
         }
-        if (requested) Text("保留原取樣率與聲道，WAV 檔案較大（44.1 kHz 單聲道約 5.3 MB/分鐘）。目前僅實驗用途，預設錄音引擎不變；不能與藍牙、定位或跳過靜音併用。", style = MaterialTheme.typography.labelSmall)
-        TextButton(onClick = { showConfig = true }) { Text(if (configured) "管理已選本地 AI 解讀端點" else "設定可選本地 AI 解讀端點") }
+        if (requested) Text("原取樣率與聲道，WAV 較大；舊錄音仍為安全預設。", style = MaterialTheme.typography.labelSmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(selected = local, onClick = { controller.selectLocal(true) }, label = { Text("Windows 本機") })
+            FilterChip(selected = !local, onClick = { controller.selectLocal(false) }, label = { Text("NVIDIA（需金鑰）") })
+        }
+        TextButton(onClick = { code = ""; dialog = true }) { Text(if (paired) "本機 API 已配對（重新配對）" else "配對 Windows 本機語音與 AI API") }
+        if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
     }
-    if (showConfig) AlertDialog(onDismissRequest = { showConfig = false }, title = { Text("本地 AI 解讀（預設關閉）") }, text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("只接受手機 loopback HTTP 或 HTTPS 的私人區網 IP。端點須由您管理，App 不啟動伺服器。開始錄音後，需另外開啟 AI 解讀才傳送定稿字幕。")
-            OutlinedTextField(endpoint, { endpoint = it }, label = { Text("http://127.0.0.1:端口/v1/chat/completions") }, singleLine = true)
-            OutlinedTextField(model, { model = it }, label = { Text("本地模型名稱") }, singleLine = true)
-            if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
-        }
-    }, confirmButton = { TextButton(onClick = {
-        runCatching { controller.configureLocal(endpoint, model) }.onSuccess { configured = true; showConfig = false; error = "" }.onFailure { error = "端點必須是已授權的本機或私人 HTTPS 網址與模型名稱" }
-    }) { Text("保存設定（不連線與不啟用）") } }, dismissButton = { TextButton(onClick = { controller.clearLocal(); endpoint = ""; model = ""; configured = false; showConfig = false }) { Text("移除設定") } })
+    if (dialog) AlertDialog(onDismissRequest = { if(!busy) dialog=false }, title={Text("配對 Windows 個人 API")}, text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+        Text("在電腦啟動 START_LOCAL_API.ps1，透過本人授權的 USB ADB reverse 轉發 18765 端口，輸入電腦顯示的一次性 8 位配對碼。不是 NVIDIA 金鑰；不開公網。")
+        OutlinedTextField(code, { code=it.filter(Char::isDigit).take(8) }, label={Text("一次性配對碼")}, singleLine=true, enabled=!busy,
+            visualTransformation=androidx.compose.ui.text.input.PasswordVisualTransformation(), keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.NumberPassword))
+        if (message.isNotBlank()) Text(message)
+    }}, confirmButton={TextButton(enabled=!busy && code.length==8,onClick={ val input=code;code="";busy=true;scope.launch {
+        try { controller.pair(input); message="已配對，本機字幕與解讀可個別啟用"; dialog=false }
+        catch (e:kotlinx.coroutines.CancellationException){throw e} catch(_:Exception){message="配對未完成，請檢查 USB 轉發、電腦服務及一次性碼"} finally{busy=false}
+    }}){Text("配對")}}, dismissButton={TextButton(enabled=!busy,onClick={scope.launch { if(paired) controller.clearPair();message="已移除本機配對";dialog=false }}){Text(if(paired) "移除配對" else "取消")}})
 }

@@ -14,8 +14,9 @@ import androidx.compose.runtime.*
 import androidx.room.withTransaction
 import com.eva.database.AccountSettings
 import com.eva.database.RecorderDataBase
-import com.eva.cloud.GitHubCredentials
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import androidx.lifecycle.Lifecycle
@@ -26,38 +27,65 @@ import java.io.File
 @Composable
 fun DistributionUpdater(activity: ComponentActivity, db: RecorderDataBase) {
     val settings = remember { AccountSettings(activity) }
-    var message by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    var message by remember { mutableStateOf("個人本機更新：僅接受手動選取的同簽章 APK") }
+    var ready by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    val chooser = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) { busy = true; scope.launch {
+            try { importLocalApk(activity, uri); ready = true; message = "本機 APK 的套件、版本與簽章已驗證，錄音停止後可安裝" }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { message = "本機 APK 不合格、版本不足、簽章不符或空間不足" }
+            finally { busy = false }
+        } }
+    }
     LaunchedEffect(Unit) {
         recoverInstaller(activity)
-        enqueueUpdate(activity)
         activity.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-        while (true) {
-            message = settings.prefs.getString("update_message", "") ?: ""
-            if (GitHubCredentials(activity, GitHubCredentials.Purpose.UPDATE).configured() && settings.prefs.getString("update_state", "") == "READY_TO_INSTALL" && activity.packageManager.canRequestPackageInstalls()) {
-                try { requestInstall(activity, db) } catch (e: Exception) { updateStatus(activity, "FAILED", "更新安裝失敗：${e.message}") }
-            }
-            val confirmation = settings.prefs.getString("install_confirmation", null)
-            if (confirmation != null && !db.sessionDao().recordingBusy()) {
-                settings.prefs.edit().remove("install_confirmation").apply()
-                runCatching { activity.startActivity(Intent.parseUri(confirmation, 0)) }.onFailure {
-                    settings.prefs.edit().putBoolean("install_committed", false).apply()
-                    updateStatus(activity, "FAILED", "無法開啟系統安裝確認，請重試")
+            while (true) {
+                ready = settings.prefs.getBoolean("manual_local", false) && settings.prefs.getString("update_state", "") in setOf("READY_TO_INSTALL", "FAILED")
+                val confirmation = settings.prefs.getString("install_confirmation", null)
+                if (settings.prefs.getBoolean("manual_local", false) && confirmation != null && !db.sessionDao().recordingBusy()) {
+                    settings.prefs.edit().remove("install_confirmation").apply()
+                    runCatching { activity.startActivity(Intent.parseUri(confirmation, 0)) }.onFailure {
+                        settings.prefs.edit().putBoolean("install_committed", false).apply(); updateStatus(activity, "FAILED", "無法開啟系統安裝確認")
+                    }
                 }
+                delay(1000)
             }
-            delay(2000)
-        }
         }
     }
-    if (message.isNotBlank()) Text(message)
-    if (settings.prefs.getString("update_state", "") == "READY_TO_INSTALL" && !activity.packageManager.canRequestPackageInstalls()) {
-        TextButton(onClick = { activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}"))) }) { Text("在系統設定允許應用程式更新") }
-    }
-    if (settings.prefs.getString("update_state", "") == "FAILED") TextButton(onClick = { enqueueUpdate(activity) }) { Text("重試更新") }
+    Text(message)
+    TextButton(enabled = !busy, onClick = { chooser.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream")) }) { Text("匯入本機更新 APK") }
+    if (ready) TextButton(enabled = !busy, onClick = {
+        if (!activity.packageManager.canRequestPackageInstalls()) activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")))
+        else scope.launch {
+            if (db.sessionDao().recordingBusy()) message = "請先結束錄音，再手動安裝"
+            else try { requestInstall(activity, db); message = "請依 Android 系統確認安裝" } catch (_: Exception) { message = "安裝未完成，請重新選取合法 APK" }
+        }
+    }) { Text("安裝已驗證的本機 APK") }
+}
+
+suspend fun importLocalApk(context: Context, source: Uri) = withContext(Dispatchers.IO) {
+    val settings=AccountSettings(context)
+    check(!settings.prefs.getBoolean("install_committed",false))
+    val dir=File(context.filesDir,"updates").apply{mkdirs()}
+    val file=File.createTempFile("manual-", ".apk",dir)
+    var saved=false
+    try {
+        requireNotNull(context.contentResolver.openInputStream(source)).use { input -> file.outputStream().use { output ->
+            val buffer=ByteArray(64*1024); var total=0L
+            while(true){ kotlinx.coroutines.currentCoroutineContext().ensureActive(); val n=input.read(buffer); if(n<0) break; total+=n; check(total <= 512L*1024*1024 && dir.usableSpace > 32L*1024*1024); output.write(buffer,0,n) }; output.fd.sync()
+        } }
+        val archive=requireNotNull(context.packageManager.getPackageArchiveInfo(file.absolutePath,0))
+        val version=archive.longVersionCode; val hash=com.eva.cloud.sha256 { file.inputStream() }
+        verifyApk(context,file,version,hash)
+        check(settings.prefs.edit().putBoolean("manual_local",true).putString("update_manifest",JSONObject().put("versionCode",version).put("sha256",hash).toString()).putString("update_apk",file.absolutePath).putString("update_state","READY_TO_INSTALL").commit()); saved=true
+    } finally { if(!saved) file.delete() }
 }
 
 suspend fun requestInstall(activity: Context, db: RecorderDataBase) = withContext(Dispatchers.IO) {
     val settings = AccountSettings(activity)
-    if (db.sessionDao().recordingBusy() || settings.prefs.getBoolean("install_committed", false)) return@withContext
+    if (!settings.prefs.getBoolean("manual_local", false) || db.sessionDao().recordingBusy() || settings.prefs.getBoolean("install_committed", false)) return@withContext
     val json = JSONObject(requireNotNull(settings.prefs.getString("update_manifest", null)))
     val apk = File(requireNotNull(settings.prefs.getString("update_apk", null)))
     require(apk.canonicalFile.parentFile == File(activity.filesDir, "updates").canonicalFile)
@@ -105,8 +133,4 @@ fun recoverInstaller(context: Context) {
     }
 }
 
-suspend fun updateWhenIdle(context: Context, db: RecorderDataBase) {
-    val settings = AccountSettings(context)
-    if (settings.agreementAccepted && GitHubCredentials(context, GitHubCredentials.Purpose.UPDATE).configured() && settings.prefs.getString("update_state", "") == "READY_TO_INSTALL" && context.packageManager.canRequestPackageInstalls())
-        runCatching { requestInstall(context, db) }.onFailure { updateStatus(context, "FAILED", "更新安裝失敗：${it.message}") }
-}
+suspend fun updateWhenIdle(context: Context, db: RecorderDataBase) { /* Personal updates are explicitly installed by the user. */ }

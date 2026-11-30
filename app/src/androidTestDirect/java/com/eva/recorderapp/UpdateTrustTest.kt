@@ -24,7 +24,7 @@ class UpdateTrustTest {
         val apk = File(context.filesDir, "updates/installer-check.apk").apply { parentFile!!.mkdirs(); source.copyTo(this, true) }
         val version = context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode + 1
         val settings = AccountSettings(context)
-        settings.prefs.edit().putString("update_manifest", JSONObject().put("versionCode", version).put("sha256", sha256 { apk.inputStream() }).toString())
+        settings.prefs.edit().putBoolean("manual_local", true).putString("update_manifest", JSONObject().put("versionCode", version).put("sha256", sha256 { apk.inputStream() }).toString())
             .putString("update_apk", apk.absolutePath).putBoolean("install_committed", false).putString("update_state", "IDLE").commit()
         val busy = RecorderDataBase.createInMemoryDatabase(context)
         try {
@@ -58,5 +58,22 @@ class UpdateTrustTest {
         assertTrue(runCatching { verifyApk(context, same, version, "0".repeat(64)) }.exceptionOrNull()?.message?.contains("SHA-256") == true)
         assertTrue(runCatching { verifyApk(context, wrong, version, sha256 { wrong.inputStream() }) }.exceptionOrNull()?.message?.contains("簽名") == true)
         assertTrue(runCatching { verifyApk(context, same, version + 1, sha256 { same.inputStream() }) }.isFailure)
+    }
+    @Test fun manualPersonalImportAcceptsHigherSameSignerOnly() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val folder = File(context.filesDir, "pkr-fixtures")
+        val good = File(folder, "same-key.apk"); val wrong = File(folder, "wrong-key.apk")
+        assertTrue(good.isFile && wrong.isFile)
+        val settings = AccountSettings(context)
+        settings.prefs.edit().putBoolean("install_committed", false).remove("manual_local").commit()
+        importLocalApk(context, android.net.Uri.fromFile(good))
+        val staged = File(requireNotNull(settings.prefs.getString("update_apk", null)))
+        try {
+            assertTrue(settings.prefs.getBoolean("manual_local", false)); assertEquals("READY_TO_INSTALL", settings.prefs.getString("update_state", null))
+            assertEquals(sha256 { good.inputStream() }, sha256 { staged.inputStream() })
+            assertTrue(runCatching { importLocalApk(context, android.net.Uri.fromFile(wrong)) }.isFailure)
+            assertTrue(runCatching { importLocalApk(context, android.net.Uri.fromFile(File(context.packageCodePath))) }.isFailure)
+            assertEquals(staged.absolutePath, settings.prefs.getString("update_apk", null))
+        } finally { staged.delete(); settings.prefs.edit().remove("manual_local").remove("update_apk").remove("update_manifest").putString("update_state", "IDLE").apply() }
     }
 }
