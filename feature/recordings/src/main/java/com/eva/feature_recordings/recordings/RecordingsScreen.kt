@@ -28,7 +28,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -55,7 +54,6 @@ import com.eva.ui.animation.sharedBoundsWrapper
 import com.eva.ui.theme.RecorderAppTheme
 import com.eva.ui.utils.LocalSnackBarProvider
 import kotlinx.collections.immutable.ImmutableList
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalSharedTransitionApi::class)
 @Composable
@@ -95,8 +93,6 @@ internal fun RecordingsScreen(
 	var showSheet by remember { mutableStateOf(false) }
 	val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-	val scope = rememberCoroutineScope()
-
 	if (showSheet) {
 		ModalBottomSheet(
 			sheetState = sheetState,
@@ -114,7 +110,7 @@ internal fun RecordingsScreen(
 	val goHome = LocalNavigateHome.current
 	BackHandler(
 		enabled = isAnySelected,
-		onBack = { onScreenEvent(RecordingScreenEvent.OnUnSelectAllRecordings); goHome() },
+		onBack = { onScreenEvent(RecordingScreenEvent.OnUnSelectAllRecordings) },
 	)
 
 	Scaffold(
@@ -127,12 +123,7 @@ internal fun RecordingsScreen(
 				onNavigateToSearch = onNavigateToSearch,
 				onUnSelectAll = { onScreenEvent(RecordingScreenEvent.OnUnSelectAllRecordings) },
 				onSelectAll = { onScreenEvent(RecordingScreenEvent.OnSelectAllRecordings) },
-				onSortItems = {
-					scope.launch { sheetState.show() }
-						.invokeOnCompletion {
-							showSheet = true
-						}
-				},
+				onSortItems = { showSheet = true },
 				onNavigateToBin = onNavigateToBin,
 				scrollBehavior = scrollBehavior
 			)

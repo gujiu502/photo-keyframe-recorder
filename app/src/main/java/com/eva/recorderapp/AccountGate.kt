@@ -95,7 +95,7 @@ fun AccountGate(activity: ComponentActivity, backup: DriveBackup, db: RecorderDa
                 identity?.let { Text("Google 帳號：${it.second}") }
             }
             if (identity != null) TextButton(enabled = !busy, onClick = { identity = null }) { Text("選擇其他 Google 帳號") }
-            if (identity == null) Button(enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), onClick = {
+            if (identity == null) Button(enabled = !busy && BuildConfig.GOOGLE_WEB_CLIENT_ID.isNotBlank(), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), onClick = {
                 scope.launch { busy = true; error = null; try { login(false) } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { error = if (BuildConfig.GOOGLE_WEB_CLIENT_ID.isBlank()) "開發者尚未配置 Google 登入" else "Google 登入未完成，請檢查網路與 Google 帳號；切換帳號前須先處理原帳號待備份課程" } finally { busy = false } }
             }) { Text("使用 Google 帳號登入") }

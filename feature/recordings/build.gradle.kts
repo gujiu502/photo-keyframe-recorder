@@ -6,6 +6,7 @@ plugins {
 
 android {
 	namespace = "com.eva.feature_recordings"
+	defaultConfig { testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
 
 	buildFeatures {
 		compose = true
@@ -14,6 +15,11 @@ android {
 
 
 dependencies {
+	androidTestImplementation(platform(libs.androidx.compose.bom))
+	androidTestImplementation(libs.androidx.runner)
+	androidTestImplementation(libs.androidx.ui.test.junit4)
+	debugImplementation(libs.androidx.ui.test.manifest)
+
     implementation(project(":data:cloud"))
 	//navigation
 	implementation(libs.androidx.navigation.compose)

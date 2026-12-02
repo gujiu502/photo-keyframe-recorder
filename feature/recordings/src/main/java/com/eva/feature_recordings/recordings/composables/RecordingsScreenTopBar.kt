@@ -197,7 +197,10 @@ internal fun RecordingsScreenTopBar(
 						)
 						DropdownMenuItem(
 							text = { Text(text = stringResource(id = R.string.menu_option_sort_order)) },
-							onClick = onSortItems,
+							onClick = {
+								showDropDown = false
+								onSortItems()
+							},
 							leadingIcon = {
 								Icon(
 									imageVector = Icons.AutoMirrored.Filled.Sort,
